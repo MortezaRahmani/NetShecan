@@ -56,13 +56,62 @@ IS_MAC = sys.platform == "darwin"
 
 try:
     # macOS: pystray needs the main thread's Cocoa run loop, which Flet's
-    # asyncio loop already owns, so the tray is disabled (minimize goes to Dock).
+    # asyncio loop already owns, so the icon runs in a helper process instead
+    # (_TrayProcess / _run_tray_helper).
     if IS_MAC:
         raise ImportError
     import pystray
     from PIL import Image
 except ImportError:
     pystray = None
+HAS_TRAY = pystray is not None or IS_MAC
+
+
+class _TrayProcess:
+    """macOS tray icon running in a `--tray` helper process; it reports menu clicks on stdout."""
+
+    def __init__(self, on_show, on_exit):
+        import subprocess
+        script = [] if getattr(sys, "frozen", False) else [os.path.abspath(__file__)]
+        self.proc = subprocess.Popen([sys.executable, *script, "--tray"],
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        actions = {"show": on_show, "exit": on_exit}
+        threading.Thread(target=self._read, args=(actions,), daemon=True).start()
+
+    def _read(self, actions):
+        for line in self.proc.stdout:
+            action = actions.get(line.strip())
+            if action:
+                action()
+
+    def stop(self):
+        self.proc.terminate()
+
+
+def _run_tray_helper():
+    """Entry point of the macOS tray helper: icon on this process's main thread."""
+    import pystray
+    from PIL import Image
+
+    def send(message):
+        os.write(1, message.encode() + b"\n")
+
+    def on_exit(icon, item):
+        send("exit")
+        os._exit(0)
+
+    def watch_parent():
+        # The app closes our stdin when it stops the tray or exits.
+        while os.read(0, 1024):
+            pass
+        os._exit(0)
+
+    threading.Thread(target=watch_parent, daemon=True).start()
+    image = Image.open(os.path.join(base_path(), "assets", "icons", "netshecan-icon.png"))
+    pystray.Icon("NetShecan", image, "NetShecan", pystray.Menu(
+        pystray.MenuItem("Show", lambda icon, item: send("show"), default=True),
+        pystray.MenuItem("Exit", on_exit),
+    )).run()
 
 if getattr(sys, "frozen", False) and IS_MAC:
     # Writing inside the signed .app bundle would break it; use Application Support.
@@ -653,11 +702,18 @@ class NetShecanApp:
             self._hide_to_tray()
 
     def _hide_to_tray(self):
-        if pystray is None:
+        if not HAS_TRAY:
             return
-        self.page.window.visible = False
+        if IS_MAC:
+            # Flet's macOS client quits when its window is hidden, so keep the
+            # window minimized and only drop the app's Dock icon.
+            self.page.window.skip_task_bar = True
+        else:
+            self.page.window.visible = False
         self.page.update()
-        if self.tray is None:
+        if self.tray is None and IS_MAC:
+            self.tray = _TrayProcess(self._restore_from_tray, self._quit_from_tray)
+        elif self.tray is None:
             png = os.path.join(base_path(), "assets", "icons", "netshecan-icon.png")
             image = Image.open(png)
             menu = pystray.Menu(
@@ -684,6 +740,7 @@ class NetShecanApp:
 
         async def _restore():
             self.page.window.visible = True
+            self.page.window.skip_task_bar = False
             if self.page.window.minimized:
                 self.page.window.minimized = False
             self.page.update()
@@ -696,6 +753,7 @@ class NetShecanApp:
 
         async def _restore():
             self.page.window.visible = True
+            self.page.window.skip_task_bar = False
             if self.page.window.minimized:
                 self.page.window.minimized = False
             self.page.update()
@@ -1433,7 +1491,7 @@ class NetShecanApp:
                                    value=bool(self.cfg.get("check_shecan", True)))
         f_tray = ft.Switch(label="Minimize to tray",
                            value=bool(self.cfg.get("minimize_to_tray", False)),
-                           visible=pystray is not None)
+                           visible=HAS_TRAY)
 
         content = ft.Column(
             [ft.Container(height=4), prov_dd, paste_btn, ft.Container(height=10),
@@ -1519,6 +1577,9 @@ def _acquire_single_instance():
 
 
 if __name__ == "__main__":
+    if "--tray" in sys.argv:
+        _run_tray_helper()
+        sys.exit(0)
     _mutex = _acquire_single_instance()
     if _mutex is None:
         if IS_MAC:

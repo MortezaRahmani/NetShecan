@@ -144,7 +144,7 @@ pip install -r requirements.txt pyinstaller
 ./build_macos.sh
 ```
 
-Output: `dist/NetShecan.app` and `dist/NetShecan-<version>-macos-<arch>.dmg`. The Mac app keeps its settings in `~/Library/Application Support/NetShecan/config.json`. The tray is not available on macOS; minimizing sends the window to the Dock. The build is ad-hoc signed, so on another Mac right-click the app and choose **Open** the first time.
+Output: `dist/NetShecan.app` and `dist/NetShecan-<version>-macos-<arch>.dmg`. The Mac app keeps its settings in `~/Library/Application Support/NetShecan/config.json`. With **Minimize to tray** on, minimizing removes the Dock icon and shows a menu-bar icon (Show / Exit); the window itself stays minimized, because Flet's macOS client quits when its window is hidden. The build is ad-hoc signed, so on another Mac right-click the app and choose **Open** the first time.
 
 ---
 

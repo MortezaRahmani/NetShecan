@@ -70,6 +70,21 @@ class AlertRestoreTest(unittest.TestCase):
         thread.return_value.start.assert_called_once_with()
 
 
+class TrayProcessTest(unittest.TestCase):
+    def test_dispatches_helper_messages(self):
+        import io
+        proc = Mock(stdout=io.StringIO("show\nnoise\nexit\n"))
+        on_show, on_exit = Mock(), Mock()
+        with patch("subprocess.Popen", return_value=proc), \
+             patch.object(app.threading, "Thread"):
+            tray = app._TrayProcess(on_show, on_exit)
+        tray._read({"show": on_show, "exit": on_exit})
+        on_show.assert_called_once_with()
+        on_exit.assert_called_once_with()
+        tray.stop()
+        proc.terminate.assert_called_once_with()
+
+
 class PrettyNameTest(unittest.TestCase):
     def test_english_days_name(self):
         self.assertEqual(app.pretty_name("30Days 20GB"), "30 Days - 20GB")

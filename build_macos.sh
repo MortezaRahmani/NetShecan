@@ -25,7 +25,6 @@ iconutil -c icns "$ICONSET" -o "$TMP/NetShecan.icns"
 
 # --specpath keeps PyInstaller from overwriting the Windows NetShecan.spec;
 # --onedir gives a normal .app instead of a slow self-extracting one.
-# The tray (pystray + Pillow) is disabled on macOS, so leave it out.
 flet pack netshecan.py -y \
   --name NetShecan \
   --icon "$TMP/NetShecan.icns" \
@@ -36,7 +35,7 @@ flet pack netshecan.py -y \
   --add-data "$ROOT/assets/icons:assets/icons" \
              "$ROOT/assets/providers:assets/providers" \
              "$ROOT/assets/audio:assets/audio" \
-  -- --onedir --specpath "$ROOT/build/spec" --exclude-module pystray --exclude-module PIL
+  -- --onedir --specpath "$ROOT/build/spec"
 
 # The launcher only starts the Flet window app; keep it (and the `open` helper
 # it spawns) out of the Dock so the window shows a single icon. Re-sign after.
