@@ -70,6 +70,21 @@ class AlertRestoreTest(unittest.TestCase):
         thread.return_value.start.assert_called_once_with()
 
 
+class TrayProcessTest(unittest.TestCase):
+    def test_dispatches_helper_messages(self):
+        import io
+        proc = Mock(stdout=io.StringIO("show\nnoise\nexit\n"))
+        on_show, on_exit = Mock(), Mock()
+        with patch("subprocess.Popen", return_value=proc), \
+             patch.object(app.threading, "Thread"):
+            tray = app._TrayProcess(on_show, on_exit)
+        tray._read({"show": on_show, "exit": on_exit})
+        on_show.assert_called_once_with()
+        on_exit.assert_called_once_with()
+        tray.stop()
+        proc.terminate.assert_called_once_with()
+
+
 class PrettyNameTest(unittest.TestCase):
     def test_english_days_name(self):
         self.assertEqual(app.pretty_name("30Days 20GB"), "30 Days - 20GB")
@@ -303,6 +318,42 @@ class MciProviderTest(unittest.TestCase):
         expected_days = (exp - datetime.now()).days
         self.assertEqual(prov._offer_name({"expireTime": exp.isoformat()}, 10.06),
                          f"{expected_days} Days - 10GB")
+
+
+def _jwt(payload):
+    import base64
+    body = base64.urlsafe_b64encode(json.dumps(payload).encode()).decode().rstrip("=")
+    return f"h.{body}.s"
+
+
+class MciLineSwitchTest(unittest.TestCase):
+    def _cfg(self, current, username):
+        at = _jwt({"exp": 9999999999, "current_phone": current,
+                   "phone_numbers": {"9121112233": "PREPAID", "9351112233": "POSTPAID"}})
+        return {"access_token": at, "refresh_token": "RT", "username": username}
+
+    def test_lists_account_numbers(self):
+        cfg = self._cfg("9121112233", "9121112233")
+        self.assertEqual(app.mci_numbers(cfg["access_token"]),
+                         [("9121112233", "PREPAID"), ("9351112233", "POSTPAID")])
+        self.assertEqual(app.mci_numbers(""), [])
+
+    def test_same_line_keeps_valid_token(self):
+        cfg = self._cfg("9121112233", "09121112233")
+        with patch.object(app, "_open") as opener:
+            app.MciProvider(Mock()).ensure_token(cfg)
+        opener.assert_not_called()
+
+    def test_other_line_refreshes_with_that_number(self):
+        cfg = self._cfg("9121112233", "09351112233")
+        with patch.object(app, "_open", return_value=FakeResponse({
+            "access_token": "NEW_AT", "refresh_token": "NEW_RT",
+        })) as opener:
+            app.MciProvider(Mock()).ensure_token(cfg)
+        body = json.loads(opener.call_args.args[0].data)
+        self.assertEqual(body["username"], "9351112233")
+        self.assertEqual(body["credential"], "RT")
+        self.assertEqual((cfg["access_token"], cfg["refresh_token"]), ("NEW_AT", "NEW_RT"))
 
 
 class TciProviderTest(unittest.TestCase):

@@ -14,6 +14,7 @@ Mobile and fixed-line data plans hide your quota behind login walls and short-li
 
 - **Live dashboard** — a big remaining-data ring plus USED / TOTAL cards and the expiry date.
 - **Multiple providers** — Irancell, Shatel (MyShatel), MCI (Hamrah-e-Aval), and TCI, switchable from the main screen.
+- **Multiple MCI lines** — every number on the MCI account gets a chip under the provider icons; click one to show that line.
 - **Automatic refresh** — stores a long-lived refresh token and exchanges it for a fresh access token before it expires; optionally checks Shecan immediately afterward.
 - **Other packages** — gift / extra data packages shown separately with their own remaining values.
 - **Low-data alert** — plays a sound and restores a hidden/minimized window without stealing focus below your threshold.
@@ -134,6 +135,16 @@ pyinstaller NetShecan.spec --noconfirm --clean
 ```
 
 Output: `dist/NetShecan.exe`. Keep `dist/config.json` next to it — that is where the app reads and writes your settings. The spec does **not** embed `config.json`, so your tokens are never baked into the executable.
+
+### macOS
+
+```bash
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt pyinstaller
+./build_macos.sh
+```
+
+Output: `dist/NetShecan.app` and `dist/NetShecan-<version>-macos-<arch>.dmg`. The Mac app keeps its settings in `~/Library/Application Support/NetShecan/config.json`. With **Minimize to tray** on, minimizing removes the Dock icon and shows a menu-bar icon (Show / Exit); the window itself stays minimized, because Flet's macOS client quits when its window is hidden. The build is ad-hoc signed, so on another Mac right-click the app and choose **Open** the first time.
 
 ---
 

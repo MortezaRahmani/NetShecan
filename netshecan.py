@@ -52,14 +52,76 @@ def _error_text(error):
         return "Connection timed out - will retry"
     return str(error)
 
+IS_MAC = sys.platform == "darwin"
+
 try:
+    # macOS: pystray needs the main thread's Cocoa run loop, which Flet's
+    # asyncio loop already owns, so the icon runs in a helper process instead
+    # (_TrayProcess / _run_tray_helper).
+    if IS_MAC:
+        raise ImportError
     import pystray
     from PIL import Image
 except ImportError:
     pystray = None
+HAS_TRAY = pystray is not None or IS_MAC
 
-CONFIG = os.path.join(os.path.dirname(sys.executable), "config.json") \
-    if getattr(sys, "frozen", False) else "config.json"
+
+class _TrayProcess:
+    """macOS tray icon running in a `--tray` helper process; it reports menu clicks on stdout."""
+
+    def __init__(self, on_show, on_exit):
+        import subprocess
+        script = [] if getattr(sys, "frozen", False) else [os.path.abspath(__file__)]
+        self.proc = subprocess.Popen([sys.executable, *script, "--tray"],
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        actions = {"show": on_show, "exit": on_exit}
+        threading.Thread(target=self._read, args=(actions,), daemon=True).start()
+
+    def _read(self, actions):
+        for line in self.proc.stdout:
+            action = actions.get(line.strip())
+            if action:
+                action()
+
+    def stop(self):
+        self.proc.terminate()
+
+
+def _run_tray_helper():
+    """Entry point of the macOS tray helper: icon on this process's main thread."""
+    import pystray
+    from PIL import Image
+
+    def send(message):
+        os.write(1, message.encode() + b"\n")
+
+    def on_exit(icon, item):
+        send("exit")
+        os._exit(0)
+
+    def watch_parent():
+        # The app closes our stdin when it stops the tray or exits.
+        while os.read(0, 1024):
+            pass
+        os._exit(0)
+
+    threading.Thread(target=watch_parent, daemon=True).start()
+    image = Image.open(os.path.join(base_path(), "assets", "icons", "netshecan-icon.png"))
+    pystray.Icon("NetShecan", image, "NetShecan", pystray.Menu(
+        pystray.MenuItem("Show", lambda icon, item: send("show"), default=True),
+        pystray.MenuItem("Exit", on_exit),
+    )).run()
+
+if getattr(sys, "frozen", False) and IS_MAC:
+    # Writing inside the signed .app bundle would break it; use Application Support.
+    _cfg_dir = os.path.expanduser("~/Library/Application Support/NetShecan")
+    os.makedirs(_cfg_dir, exist_ok=True)
+    CONFIG = os.path.join(_cfg_dir, "config.json")
+elif getattr(sys, "frozen", False):
+    CONFIG = os.path.join(os.path.dirname(sys.executable), "config.json")
+else:
+    CONFIG = "config.json"
 WIN_W = 430
 WIN_H = 820
 
@@ -78,7 +140,7 @@ TEXT_SEC = "#C3DCE6"
 MUTED = "#9FC3D4"
 DIM = "#6E93A7"
 RADIUS = 12
-MONO = "Consolas"
+MONO = "Menlo" if IS_MAC else "Consolas"
 
 _FA_DIGITS = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
 
@@ -150,8 +212,12 @@ def _center_geometry(width, height):
 
 
 def play_mp3(path):
-    """Play an mp3 once via Windows MCI. Blocks until finished; run in a thread."""
+    """Play an mp3 once (Windows MCI / macOS afplay). Blocks until finished; run in a thread."""
     if not path or not os.path.exists(path):
+        return
+    if IS_MAC:
+        import subprocess
+        subprocess.run(["afplay", path], check=False)
         return
     import ctypes
     alias = f"al{time.time_ns()}"
@@ -361,6 +427,11 @@ class ShatelProvider:
 _MCI_UNIT_MB = {"مگ": 1, "گیگ": 1024}
 
 
+def mci_numbers(token):
+    """(phone, type) pairs of every line on the MCI account, from the token's phone_numbers."""
+    return list(((_jwt_payload(token or "") or {}).get("phone_numbers") or {}).items())
+
+
 def _mci_to_mb(value, unit):
     # ponytail: unknown/missing unit assumed GB (MCI's default); extend _MCI_UNIT_MB if others appear
     return value * _MCI_UNIT_MB.get(unit, 1024)
@@ -377,13 +448,18 @@ class MciProvider:
         self._changed = False
 
     def ensure_token(self, cfg):
-        if cfg.get("access_token") and not _needs_refresh(cfg["access_token"]):
+        phone = str(cfg.get("username") or "").lstrip("0")
+        at = cfg.get("access_token")
+        # An access token is issued for one line (current_phone). Refreshing with
+        # another number of the same account switches lines, as my.mci.ir does.
+        line = (_jwt_payload(at) or {}).get("current_phone") if at else None
+        if at and not _needs_refresh(at) and (not phone or not line or line == phone):
             return
         rt = cfg.get("refresh_token", "")
         if not rt:
             raise ValueError("No refresh token. Log in and paste it in Settings.")
         body = {
-            "username": cfg.get("username", ""),
+            "username": phone,
             "credential_type": "REFRESH_TOKEN",
             "credential": rt,
         }
@@ -602,6 +678,8 @@ class NetShecanApp:
         self._usage_alerted = False
         self._shecan_alerted = False
         self._startup = True
+        # Flet 1.x removed page.clipboard; the Clipboard service replaces it.
+        self.clipboard = ft.Clipboard()
         page.window.on_event = self._on_window_event
         self._build()
         self.refresh(with_shecan=True)
@@ -624,11 +702,18 @@ class NetShecanApp:
             self._hide_to_tray()
 
     def _hide_to_tray(self):
-        if pystray is None:
+        if not HAS_TRAY:
             return
-        self.page.window.visible = False
+        if IS_MAC:
+            # Flet's macOS client quits when its window is hidden, so keep the
+            # window minimized and only drop the app's Dock icon.
+            self.page.window.skip_task_bar = True
+        else:
+            self.page.window.visible = False
         self.page.update()
-        if self.tray is None:
+        if self.tray is None and IS_MAC:
+            self.tray = _TrayProcess(self._restore_from_tray, self._quit_from_tray)
+        elif self.tray is None:
             png = os.path.join(base_path(), "assets", "icons", "netshecan-icon.png")
             image = Image.open(png)
             menu = pystray.Menu(
@@ -655,6 +740,7 @@ class NetShecanApp:
 
         async def _restore():
             self.page.window.visible = True
+            self.page.window.skip_task_bar = False
             if self.page.window.minimized:
                 self.page.window.minimized = False
             self.page.update()
@@ -667,6 +753,7 @@ class NetShecanApp:
 
         async def _restore():
             self.page.window.visible = True
+            self.page.window.skip_task_bar = False
             if self.page.window.minimized:
                 self.page.window.minimized = False
             self.page.update()
@@ -722,6 +809,33 @@ class NetShecanApp:
         self._save_config()
         self.provider = PROVIDERS[key](self)
         self.switcher_row.controls = self._switcher_controls()
+        self._update_mci_row()
+        self.refresh()
+
+    def _update_mci_row(self):
+        """Show one chip per MCI line when the account has several numbers."""
+        mci = self.cfg["providers"]["mci"]
+        numbers = mci_numbers(mci.get("access_token"))
+        selected = str(mci.get("username") or "").lstrip("0")
+        self.mci_row.controls = [ft.Container(
+            content=ft.Text("0" + phone, size=10, weight=ft.FontWeight.W_600,
+                            color=ACCENT if phone == selected else TEXT, font_family=MONO),
+            padding=ft.Padding.symmetric(horizontal=6, vertical=5),
+            bgcolor=SURFACE_2,
+            border=ft.Border.all(1.5, ACCENT if phone == selected else ACCENT_TINT),
+            border_radius=8,
+            tooltip=str(kind).title(),
+            on_click=lambda e, p=phone: self._select_mci_number(p),
+        ) for phone, kind in numbers]
+        self.mci_box.visible = self.cfg.get("provider") == "mci" and len(numbers) > 1
+
+    def _select_mci_number(self, phone):
+        mci = self.cfg["providers"]["mci"]
+        if str(mci.get("username") or "").lstrip("0") == phone:
+            return
+        mci["username"] = phone
+        self._save_config()
+        self._update_mci_row()
         self.refresh()
 
     def _switcher_controls(self):
@@ -757,6 +871,9 @@ class NetShecanApp:
             spacing=10,
             alignment=ft.MainAxisAlignment.CENTER,
         )
+        self.mci_row = ft.Row(spacing=6, alignment=ft.MainAxisAlignment.CENTER, wrap=True)
+        self.mci_box = ft.Container(self.mci_row, padding=ft.Padding.only(top=8))
+        self._update_mci_row()
 
         # hero ring with glow + centered number
         self.remain_text = ft.Text("--", size=32, weight=ft.FontWeight.W_700,
@@ -872,6 +989,7 @@ class NetShecanApp:
                        alignment=ft.MainAxisAlignment.CENTER),
                 ft.Container(height=6),
                 self.switcher_row,
+                self.mci_box,
                 ft.Container(height=8),
                 self.name_text,
                 ft.Container(height=8),
@@ -1131,6 +1249,7 @@ class NetShecanApp:
 
     def _render(self, data, error, with_shecan=False):
         self.busy = False
+        self._update_mci_row()  # a refresh may have brought the account's line list
         if error:
             if not self._has_data:
                 self.name_text.value = "ERROR"
@@ -1287,7 +1406,7 @@ class NetShecanApp:
         def paste_from_extension():
             async def run():
                 try:
-                    text = await self.page.clipboard.get()
+                    text = await self.clipboard.get()
                 except Exception:
                     text = None
                 if not text:
@@ -1371,7 +1490,8 @@ class NetShecanApp:
         f_shecan_check = ft.Switch(label="Check Shecan",
                                    value=bool(self.cfg.get("check_shecan", True)))
         f_tray = ft.Switch(label="Minimize to tray",
-                           value=bool(self.cfg.get("minimize_to_tray", False)))
+                           value=bool(self.cfg.get("minimize_to_tray", False)),
+                           visible=HAS_TRAY)
 
         content = ft.Column(
             [ft.Container(height=4), prov_dd, paste_btn, ft.Container(height=10),
@@ -1434,6 +1554,16 @@ def main(page: ft.Page):
 
 
 def _acquire_single_instance():
+    if IS_MAC:
+        import fcntl
+        import tempfile
+        lock = open(os.path.join(tempfile.gettempdir(), "netshecan.lock"), "w")
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            lock.close()
+            return None
+        return lock
     import ctypes
     kernel32 = ctypes.windll.kernel32
     kernel32.CreateMutexW.restype = ctypes.c_void_p
@@ -1447,10 +1577,18 @@ def _acquire_single_instance():
 
 
 if __name__ == "__main__":
+    if "--tray" in sys.argv:
+        _run_tray_helper()
+        sys.exit(0)
     _mutex = _acquire_single_instance()
     if _mutex is None:
-        import ctypes
-        ctypes.windll.user32.MessageBoxW(None, "NetShecan is already running.",
-                                         "NetShecan", 0x40)
+        if IS_MAC:
+            import subprocess
+            subprocess.run(["osascript", "-e", 'display alert "NetShecan" '
+                            'message "NetShecan is already running."'], check=False)
+        else:
+            import ctypes
+            ctypes.windll.user32.MessageBoxW(None, "NetShecan is already running.",
+                                             "NetShecan", 0x40)
         sys.exit(0)
     ft.run(main, view=ft.AppView.FLET_APP_HIDDEN)
