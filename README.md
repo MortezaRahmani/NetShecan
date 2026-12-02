@@ -14,6 +14,7 @@ Mobile and fixed-line data plans hide your quota behind login walls and short-li
 
 - **Live dashboard** — a big remaining-data ring plus USED / TOTAL cards and the expiry date.
 - **Multiple providers** — Irancell, Shatel (MyShatel), MCI (Hamrah-e-Aval), and TCI, switchable from the main screen.
+- **Multiple MCI lines** — every number on the MCI account gets a chip under the provider icons; click one to show that line.
 - **Automatic refresh** — stores a long-lived refresh token and exchanges it for a fresh access token before it expires; optionally checks Shecan immediately afterward.
 - **Other packages** — gift / extra data packages shown separately with their own remaining values.
 - **Low-data alert** — plays a sound and restores a hidden/minimized window without stealing focus below your threshold.

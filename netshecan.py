@@ -378,6 +378,11 @@ class ShatelProvider:
 _MCI_UNIT_MB = {"مگ": 1, "گیگ": 1024}
 
 
+def mci_numbers(token):
+    """(phone, type) pairs of every line on the MCI account, from the token's phone_numbers."""
+    return list(((_jwt_payload(token or "") or {}).get("phone_numbers") or {}).items())
+
+
 def _mci_to_mb(value, unit):
     # ponytail: unknown/missing unit assumed GB (MCI's default); extend _MCI_UNIT_MB if others appear
     return value * _MCI_UNIT_MB.get(unit, 1024)
@@ -394,13 +399,18 @@ class MciProvider:
         self._changed = False
 
     def ensure_token(self, cfg):
-        if cfg.get("access_token") and not _needs_refresh(cfg["access_token"]):
+        phone = str(cfg.get("username") or "").lstrip("0")
+        at = cfg.get("access_token")
+        # An access token is issued for one line (current_phone). Refreshing with
+        # another number of the same account switches lines, as my.mci.ir does.
+        line = (_jwt_payload(at) or {}).get("current_phone") if at else None
+        if at and not _needs_refresh(at) and (not phone or not line or line == phone):
             return
         rt = cfg.get("refresh_token", "")
         if not rt:
             raise ValueError("No refresh token. Log in and paste it in Settings.")
         body = {
-            "username": cfg.get("username", ""),
+            "username": phone,
             "credential_type": "REFRESH_TOKEN",
             "credential": rt,
         }
@@ -619,6 +629,8 @@ class NetShecanApp:
         self._usage_alerted = False
         self._shecan_alerted = False
         self._startup = True
+        # Flet 1.x removed page.clipboard; the Clipboard service replaces it.
+        self.clipboard = ft.Clipboard()
         page.window.on_event = self._on_window_event
         self._build()
         self.refresh(with_shecan=True)
@@ -739,6 +751,33 @@ class NetShecanApp:
         self._save_config()
         self.provider = PROVIDERS[key](self)
         self.switcher_row.controls = self._switcher_controls()
+        self._update_mci_row()
+        self.refresh()
+
+    def _update_mci_row(self):
+        """Show one chip per MCI line when the account has several numbers."""
+        mci = self.cfg["providers"]["mci"]
+        numbers = mci_numbers(mci.get("access_token"))
+        selected = str(mci.get("username") or "").lstrip("0")
+        self.mci_row.controls = [ft.Container(
+            content=ft.Text("0" + phone, size=10, weight=ft.FontWeight.W_600,
+                            color=ACCENT if phone == selected else TEXT, font_family=MONO),
+            padding=ft.Padding.symmetric(horizontal=6, vertical=5),
+            bgcolor=SURFACE_2,
+            border=ft.Border.all(1.5, ACCENT if phone == selected else ACCENT_TINT),
+            border_radius=8,
+            tooltip=str(kind).title(),
+            on_click=lambda e, p=phone: self._select_mci_number(p),
+        ) for phone, kind in numbers]
+        self.mci_box.visible = self.cfg.get("provider") == "mci" and len(numbers) > 1
+
+    def _select_mci_number(self, phone):
+        mci = self.cfg["providers"]["mci"]
+        if str(mci.get("username") or "").lstrip("0") == phone:
+            return
+        mci["username"] = phone
+        self._save_config()
+        self._update_mci_row()
         self.refresh()
 
     def _switcher_controls(self):
@@ -774,6 +813,9 @@ class NetShecanApp:
             spacing=10,
             alignment=ft.MainAxisAlignment.CENTER,
         )
+        self.mci_row = ft.Row(spacing=6, alignment=ft.MainAxisAlignment.CENTER, wrap=True)
+        self.mci_box = ft.Container(self.mci_row, padding=ft.Padding.only(top=8))
+        self._update_mci_row()
 
         # hero ring with glow + centered number
         self.remain_text = ft.Text("--", size=32, weight=ft.FontWeight.W_700,
@@ -889,6 +931,7 @@ class NetShecanApp:
                        alignment=ft.MainAxisAlignment.CENTER),
                 ft.Container(height=6),
                 self.switcher_row,
+                self.mci_box,
                 ft.Container(height=8),
                 self.name_text,
                 ft.Container(height=8),
@@ -1148,6 +1191,7 @@ class NetShecanApp:
 
     def _render(self, data, error, with_shecan=False):
         self.busy = False
+        self._update_mci_row()  # a refresh may have brought the account's line list
         if error:
             if not self._has_data:
                 self.name_text.value = "ERROR"
@@ -1304,7 +1348,7 @@ class NetShecanApp:
         def paste_from_extension():
             async def run():
                 try:
-                    text = await self.page.clipboard.get()
+                    text = await self.clipboard.get()
                 except Exception:
                     text = None
                 if not text:

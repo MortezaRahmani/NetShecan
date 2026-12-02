@@ -38,6 +38,11 @@ flet pack netshecan.py -y \
              "$ROOT/assets/audio:assets/audio" \
   -- --onedir --specpath "$ROOT/build/spec" --exclude-module pystray --exclude-module PIL
 
+# The launcher only starts the Flet window app; keep it (and the `open` helper
+# it spawns) out of the Dock so the window shows a single icon. Re-sign after.
+plutil -replace LSUIElement -bool true dist/NetShecan.app/Contents/Info.plist
+codesign --force --sign - dist/NetShecan.app
+
 DMG="dist/NetShecan-$VERSION-macos-$(uname -m).dmg"
 hdiutil create -volname NetShecan -srcfolder dist/NetShecan.app -ov -format UDZO "$DMG" >/dev/null
 echo "Built dist/NetShecan.app and $DMG"
