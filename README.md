@@ -135,6 +135,16 @@ pyinstaller NetShecan.spec --noconfirm --clean
 
 Output: `dist/NetShecan.exe`. Keep `dist/config.json` next to it — that is where the app reads and writes your settings. The spec does **not** embed `config.json`, so your tokens are never baked into the executable.
 
+### macOS
+
+```bash
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt pyinstaller
+./build_macos.sh
+```
+
+Output: `dist/NetShecan.app` and `dist/NetShecan-<version>-macos-<arch>.dmg`. The Mac app keeps its settings in `~/Library/Application Support/NetShecan/config.json`. The tray is not available on macOS; minimizing sends the window to the Dock. The build is ad-hoc signed, so on another Mac right-click the app and choose **Open** the first time.
+
 ---
 
 ## Project layout

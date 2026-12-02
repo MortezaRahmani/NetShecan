@@ -52,14 +52,27 @@ def _error_text(error):
         return "Connection timed out - will retry"
     return str(error)
 
+IS_MAC = sys.platform == "darwin"
+
 try:
+    # macOS: pystray needs the main thread's Cocoa run loop, which Flet's
+    # asyncio loop already owns, so the tray is disabled (minimize goes to Dock).
+    if IS_MAC:
+        raise ImportError
     import pystray
     from PIL import Image
 except ImportError:
     pystray = None
 
-CONFIG = os.path.join(os.path.dirname(sys.executable), "config.json") \
-    if getattr(sys, "frozen", False) else "config.json"
+if getattr(sys, "frozen", False) and IS_MAC:
+    # Writing inside the signed .app bundle would break it; use Application Support.
+    _cfg_dir = os.path.expanduser("~/Library/Application Support/NetShecan")
+    os.makedirs(_cfg_dir, exist_ok=True)
+    CONFIG = os.path.join(_cfg_dir, "config.json")
+elif getattr(sys, "frozen", False):
+    CONFIG = os.path.join(os.path.dirname(sys.executable), "config.json")
+else:
+    CONFIG = "config.json"
 WIN_W = 430
 WIN_H = 820
 
@@ -78,7 +91,7 @@ TEXT_SEC = "#C3DCE6"
 MUTED = "#9FC3D4"
 DIM = "#6E93A7"
 RADIUS = 12
-MONO = "Consolas"
+MONO = "Menlo" if IS_MAC else "Consolas"
 
 _FA_DIGITS = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
 
@@ -150,8 +163,12 @@ def _center_geometry(width, height):
 
 
 def play_mp3(path):
-    """Play an mp3 once via Windows MCI. Blocks until finished; run in a thread."""
+    """Play an mp3 once (Windows MCI / macOS afplay). Blocks until finished; run in a thread."""
     if not path or not os.path.exists(path):
+        return
+    if IS_MAC:
+        import subprocess
+        subprocess.run(["afplay", path], check=False)
         return
     import ctypes
     alias = f"al{time.time_ns()}"
@@ -1371,7 +1388,8 @@ class NetShecanApp:
         f_shecan_check = ft.Switch(label="Check Shecan",
                                    value=bool(self.cfg.get("check_shecan", True)))
         f_tray = ft.Switch(label="Minimize to tray",
-                           value=bool(self.cfg.get("minimize_to_tray", False)))
+                           value=bool(self.cfg.get("minimize_to_tray", False)),
+                           visible=pystray is not None)
 
         content = ft.Column(
             [ft.Container(height=4), prov_dd, paste_btn, ft.Container(height=10),
@@ -1434,6 +1452,16 @@ def main(page: ft.Page):
 
 
 def _acquire_single_instance():
+    if IS_MAC:
+        import fcntl
+        import tempfile
+        lock = open(os.path.join(tempfile.gettempdir(), "netshecan.lock"), "w")
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            lock.close()
+            return None
+        return lock
     import ctypes
     kernel32 = ctypes.windll.kernel32
     kernel32.CreateMutexW.restype = ctypes.c_void_p
@@ -1449,8 +1477,13 @@ def _acquire_single_instance():
 if __name__ == "__main__":
     _mutex = _acquire_single_instance()
     if _mutex is None:
-        import ctypes
-        ctypes.windll.user32.MessageBoxW(None, "NetShecan is already running.",
-                                         "NetShecan", 0x40)
+        if IS_MAC:
+            import subprocess
+            subprocess.run(["osascript", "-e", 'display alert "NetShecan" '
+                            'message "NetShecan is already running."'], check=False)
+        else:
+            import ctypes
+            ctypes.windll.user32.MessageBoxW(None, "NetShecan is already running.",
+                                             "NetShecan", 0x40)
         sys.exit(0)
     ft.run(main, view=ft.AppView.FLET_APP_HIDDEN)
